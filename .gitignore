@@ -1,0 +1,23 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+.pytest_cache/
+
+# Virtual environments
+.venv
+
+# StoreLink keys / secrets — never commit key material
+secrets/
+
+# Local runtime artifacts (SQLite events store + WAL sidecars, audit log)
+*.db
+*.db-wal
+*.db-shm
+*.log
+
+# Editor / scratch
+*.excalidraw

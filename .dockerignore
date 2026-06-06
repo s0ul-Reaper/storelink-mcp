@@ -1,0 +1,22 @@
+# Never bake secrets or local state into an image.
+secrets/
+*.db
+*.db-wal
+*.db-shm
+events.db
+audit.log
+*.log
+
+# Dev-only / regenerated inside the build.
+.venv/
+__pycache__/
+**/__pycache__/
+*.py[cod]
+tests/
+.git/
+.gitignore
+.dockerignore
+*.excalidraw
+
+# Docs / scratch not needed at runtime.
+DEPLOYMENT.md

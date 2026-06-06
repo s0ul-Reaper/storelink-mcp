@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>StoreLink MCP — Web UI</title>
+  <script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
+  <style>
+    :root { --line: #e1e4e8; --muted: #6a737d; --ok: #e6ffed; --err: #ffeef0; }
+    * { box-sizing: border-box; }
+    body { font: 14px/1.45 -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif;
+           margin: 0; color: #24292e; }
+    header { padding: 14px 20px; border-bottom: 1px solid var(--line); display: flex;
+             align-items: baseline; gap: 16px; }
+    header h1 { font-size: 16px; margin: 0; }
+    header .sub { color: var(--muted); font-size: 12px; }
+    nav { display: flex; gap: 4px; padding: 8px 20px; border-bottom: 1px solid var(--line); }
+    nav button { border: 1px solid var(--line); background: #fff; padding: 6px 14px;
+                 border-radius: 6px; cursor: pointer; font-size: 13px; }
+    nav button.active { background: #0366d6; color: #fff; border-color: #0366d6; }
+    main { padding: 16px 20px; }
+    .tab { display: none; }
+    .tab.active { display: block; }
+    .controls { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; flex-wrap: wrap; }
+    .controls input, .controls select { padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; }
+    button.action { border: 1px solid var(--line); background: #fff; padding: 5px 12px;
+                    border-radius: 6px; cursor: pointer; }
+    table { border-collapse: collapse; width: 100%; font-size: 13px; }
+    th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--line);
+             vertical-align: top; }
+    th { color: var(--muted); font-weight: 600; position: sticky; top: 0; background: #fff; }
+    tr.row-ok { background: var(--ok); }
+    tr.row-error { background: var(--err); }
+    .cid { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; cursor: pointer;
+           color: #0366d6; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .muted { color: var(--muted); }
+    #audit-list { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; }
+    #audit-list li { padding: 6px 0; border-bottom: 1px dashed var(--line); }
+    .charts { display: grid; gap: 24px; }
+    @media print { header, nav, .controls { display: none; } }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>StoreLink MCP</h1>
+    <span class="sub">read-only event lens over events.db</span>
+  </header>
+  <nav>
+    <button data-tab="live" class="active">Live</button>
+    <button data-tab="audit">Audit</button>
+    <button data-tab="timeline">Timeline</button>
+    <button data-tab="perf">Perf</button>
+  </nav>
+  <main>
+    <!-- LIVE -->
+    <section id="live" class="tab active">
+      <div class="controls">
+        <input id="live-store" placeholder="store_id filter" size="12" />
+        <input id="live-event" placeholder="event filter" size="18" />
+        <label class="muted"><input type="checkbox" id="live-tools" /> tool calls only</label>
+        <button class="action" onclick="loadLive()">Refresh</button>
+        <label class="muted"><input type="checkbox" id="live-auto" /> auto (5s)</label>
+        <span class="muted">click a cid to open its timeline</span>
+      </div>
+      <table>
+        <thead><tr><th>ts</th><th>cid</th><th>stream</th><th>store</th><th>event</th>
+          <th>outcome</th><th>latency_ms</th></tr></thead>
+        <tbody id="live-rows"></tbody>
+      </table>
+    </section>
+
+    <!-- AUDIT -->
+    <section id="audit" class="tab">
+      <div class="controls">
+        <button class="action" onclick="loadAudit()">Refresh</button>
+        <button class="action" onclick="window.print()">Print</button>
+        <span class="muted">writes only — plain English, one line each</span>
+      </div>
+      <ul id="audit-list"></ul>
+    </section>
+
+    <!-- TIMELINE -->
+    <section id="timeline" class="tab">
+      <div class="controls">
+        <input id="timeline-cid" placeholder="correlation id (cid)" size="20" class="mono" />
+        <button class="action" onclick="loadTimeline()">Load</button>
+      </div>
+      <table>
+        <thead><tr><th>#</th><th>ts</th><th>event</th><th>stream</th>
+          <th>latency_ms</th><th>cumulative_ms</th></tr></thead>
+        <tbody id="timeline-rows"></tbody>
+      </table>
+    </section>
+
+    <!-- PERF -->
+    <section id="perf" class="tab">
+      <div class="controls">
+        <button class="action" onclick="loadPerf()">Refresh</button>
+        <span class="muted">last 24h</span>
+      </div>
+      <div class="charts">
+        <div id="chart-latency" style="height:380px"></div>
+        <div id="chart-calls" style="height:380px"></div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const esc = (v) => (v === null || v === undefined) ? "" :
+      String(v).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+
+    // --- tabs ---
+    let autoTimer = null;
+    document.querySelectorAll("nav button").forEach((b) => {
+      b.onclick = () => {
+        document.querySelectorAll("nav button").forEach((x) => x.classList.remove("active"));
+        document.querySelectorAll(".tab").forEach((x) => x.classList.remove("active"));
+        b.classList.add("active");
+        const tab = b.dataset.tab;
+        $(tab).classList.add("active");
+        if (tab === "live") loadLive();
+        if (tab === "audit") loadAudit();
+        if (tab === "perf") loadPerf();
+      };
+    });
+
+    async function getJSON(url) {
+      const r = await fetch(url);
+      return r.json();
+    }
+
+    // --- Live ---
+    async function loadLive() {
+      const params = new URLSearchParams();
+      if ($("live-store").value) params.set("store_id", $("live-store").value.trim());
+      if ($("live-event").value) params.set("event", $("live-event").value.trim());
+      if ($("live-tools").checked) params.set("event_prefix", "tool.");
+      const rows = await getJSON("/api/events?" + params.toString());
+      $("live-rows").innerHTML = rows.map((e) => {
+        const cls = e.outcome === "error" ? "row-error" : e.outcome === "ok" ? "row-ok" : "";
+        return `<tr class="${cls}">
+          <td class="mono">${esc(e.ts)}</td>
+          <td class="cid" onclick="openTimeline('${esc(e.cid)}')">${esc(e.cid)}</td>
+          <td>${esc(e.stream)}</td>
+          <td>${esc(e.store_id)}</td>
+          <td>${esc(e.event)}</td>
+          <td>${esc(e.outcome)}</td>
+          <td class="mono">${e.latency_ms ?? ""}</td>
+        </tr>`;
+      }).join("");
+    }
+    $("live-auto").onchange = (ev) => {
+      if (autoTimer) { clearInterval(autoTimer); autoTimer = null; }
+      if (ev.target.checked) autoTimer = setInterval(loadLive, 5000);
+    };
+
+    // --- Audit ---
+    async function loadAudit() {
+      const rows = await getJSON("/api/events?stream=audit&limit=500");
+      $("audit-list").innerHTML = rows.map((e) => {
+        const ctx = [];
+        if (e.store_id) ctx.push("store " + esc(e.store_id));
+        for (const k of ["sku", "qty", "order_id"]) {
+          if (e.payload && e.payload[k] !== undefined) ctx.push(`${k}=${esc(e.payload[k])}`);
+        }
+        return `<li><span class="muted">${esc(e.ts)}</span> &nbsp;
+          <strong>${esc(e.event)}</strong>: ${esc(e.summary || "")}
+          ${ctx.length ? `<span class="muted">(${ctx.join(", ")})</span>` : ""}</li>`;
+      }).join("");
+    }
+
+    // --- Timeline ---
+    function openTimeline(cid) {
+      document.querySelector('nav button[data-tab="timeline"]').click();
+      $("timeline-cid").value = cid;
+      loadTimeline();
+    }
+    async function loadTimeline() {
+      const cid = $("timeline-cid").value.trim();
+      if (!cid) return;
+      const rows = await getJSON("/api/timeline?cid=" + encodeURIComponent(cid));
+      $("timeline-rows").innerHTML = rows.map((e, i) => `
+        <tr>
+          <td>${i + 1}</td>
+          <td class="mono">${esc(e.ts)}</td>
+          <td>${esc(e.event)}</td>
+          <td>${esc(e.stream)}</td>
+          <td class="mono">${e.latency_ms ?? ""}</td>
+          <td class="mono">${e.cumulative_latency_ms ?? ""}</td>
+        </tr>`).join("");
+    }
+
+    // --- Perf ---
+    async function loadPerf() {
+      const latency = await getJSON("/api/latency");
+      const boxes = Object.entries(latency).map(([event, vals]) => ({
+        type: "box", y: vals, name: event, boxpoints: "outliers"
+      }));
+      Plotly.newPlot("chart-latency", boxes, {
+        title: "latency_ms by event (last 24h)", margin: { t: 40 }, showlegend: false,
+        yaxis: { title: "ms" }
+      }, { displayModeBar: false, responsive: true });
+
+      const calls = await getJSON("/api/calls");
+      const hours = [...new Set(calls.map((c) => c.hour))].sort();
+      const tools = [...new Set(calls.map((c) => c.tool))].sort();
+      const byKey = {};
+      calls.forEach((c) => { byKey[c.hour + "|" + c.tool] = c.count; });
+      const traces = tools.map((tool) => ({
+        type: "bar", name: tool, x: hours,
+        y: hours.map((h) => byKey[h + "|" + tool] || 0)
+      }));
+      Plotly.newPlot("chart-calls", traces, {
+        title: "calls/hour by tool (last 24h)", barmode: "stack", margin: { t: 40 },
+        xaxis: { title: "hour (UTC)" }, yaxis: { title: "calls" }
+      }, { displayModeBar: false, responsive: true });
+    }
+
+    // initial load
+    loadLive();
+  </script>
+</body>
+</html>

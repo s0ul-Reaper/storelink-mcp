@@ -1,0 +1,54 @@
+# Local two-image topology that captures REAL client traffic.
+#
+# The MCP server runs over the streamable-HTTP transport on :8080, so a reviewer
+# points their MCP client at it and every tool call is written to a shared
+# events.db. The web UI reads that same DB read-only and shows the traffic live.
+#
+#   docker compose up -d --build
+#   # 1. connect a client to the server:  http://localhost:8080/mcp
+#   # 2. watch it live in the web UI:      http://localhost:8787  (tick "auto (5s)")
+
+x-storelink-env: &storelink-env
+  STORELINK_BACKEND: stub            # stub backend — no real StoreLink network needed
+  STORELINK_STORES: "47,102,3"
+  STORELINK_SECRET_BACKEND: file
+  STORELINK_SECRET_DIR: /etc/storelink/keys
+  STORELINK_DB_PATH: /data/events.db
+  STORELINK_AUDIT_LOG: /data/audit.log
+
+services:
+  # The MCP server, reachable over HTTP so an external client can drive it.
+  mcp:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: storelink-mcp
+    environment:
+      <<: *storelink-env
+      STORELINK_TRANSPORT: streamable-http
+      STORELINK_MCP_HOST: 0.0.0.0
+      STORELINK_MCP_PORT: "8080"
+    ports:
+      - "8080:8080"               # MCP endpoint: http://localhost:8080/mcp
+    volumes:
+      - events:/data
+      # Per-store keys mounted read-only, mirroring the Secret Manager CSI mount.
+      - ./secrets/keys:/etc/storelink/keys:ro
+
+  # Read-only web UI over the same events.db — updates as traffic arrives.
+  webui:
+    build:
+      context: .
+      dockerfile: Dockerfile.webui
+    image: storelink-mcp-webui
+    environment:
+      STORELINK_DB_PATH: /data/events.db
+    ports:
+      - "8787:8787"
+    volumes:
+      - events:/data
+    depends_on:
+      - mcp
+
+volumes:
+  events:
